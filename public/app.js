@@ -216,7 +216,7 @@ function renderLogin(msg) {
 
 // ---------- shell ----------
 function shell(ativo, conteudo) {
-  const links = ehProd() ? [['ordens', 'Ordens', 'board']] : [['painel', 'Painel', 'home'], ['ordens', 'Ordens', 'board'], ['clientes', 'Clientes', 'building'], ['precos', 'Vendas', 'tag'], ['relatorio', 'Relatório', 'chart']];
+  const links = ehProd() ? [['ordens', 'Ordens', 'board'], ...(tiposFolha().length ? [['producao', 'Produção', 'layers']] : [])] : [['painel', 'Painel', 'home'], ['ordens', 'Ordens', 'board'], ['producao', 'Produção', 'layers'], ['clientes', 'Clientes', 'building'], ['precos', 'Vendas', 'tag'], ['relatorio', 'Relatório', 'chart']];
   if (ME.papel === 'admin') links.push(['usuarios', 'Usuários', 'users']);
   const papel = { admin: 'Administrador', escritorio: 'Escritório', vendedor: 'Vendedor', producao: 'Produção' }[ME.papel];
   const cnt = h('span', { class: 'cnt', hidden: true }), syncTxt = h('div', {}, 'Verificando…'), syncDot = h('span', { class: 'dot off' });
@@ -268,11 +268,45 @@ function tempoRel(iso) {
   const hr = Math.round(min / 60); if (hr < 24) return 'há ' + hr + ' h';
   const d = Math.round(hr / 24); return d === 1 ? 'há 1 dia' : 'há ' + d + ' dias';
 }
-const fraseAtiv = a => a.acao === 'Criada' ? 'criou a OP' : a.acao === 'Status' ? 'moveu para ' + String(a.detalhe || '').split('→').pop().trim() : 'editou ' + (a.detalhe || 'a OP');
+const fraseFolha = d => { const m = String(d || '').match(/^(Folha de .+ nº \d+): ([+−])(.+)$/); return m ? (m[2] === '+' ? 'lançou ' : 'tirou ') + m[3] + ' · ' + m[1].toLowerCase() : 'lançou produção'; };
+const fraseAtiv = a => a.acao === 'Criada' ? 'criou a OP' : a.acao === 'Produção do dia' ? fraseFolha(a.detalhe) : a.acao === 'Status' ? 'moveu para ' + String(a.detalhe || '').split('→').pop().trim() : 'editou ' + (a.detalhe || 'a OP');
 
 // ---------- painel ----------
+// bloco "Producao das maquinas": vem das folhas da Producao do dia, nao das OPs
+function blocoProducao(pr) {
+  if (!pr || !pr.tipos || !pr.tipos.length) return null;
+  const soma = (d, t, k) => pr.dias.filter(x => x.data === d && (!t || x.tipo === t)).reduce((s, x) => s + Number(x[k] || 0), 0);
+  const hj = pr.hoje, tem = t => pr.tipos.includes(t);
+  const kgHoje = soma(hj, null, 'kg'), apHoje = soma(hj, null, 'apara');
+  const stat = (icone, rot, valor, sub) => h('div', { class: 'stat' }, h('div', { class: 'ico' }, ic(icone, 22)), h('div', {}, h('b', { text: valor }), h('span', { text: rot }), sub ? h('small', { class: 'pd-sub', text: sub }) : null));
+  const bobs = (t) => { const b = soma(hj, t, 'bob'), n = soma(hj, t, 'n'); return n ? num(b) + (b === 1 ? ' bobina' : ' bobinas') + ' · ' + num(n) + (n === 1 ? ' folha' : ' folhas') : 'nenhuma folha hoje'; };
+  const stats = h('div', { class: 'pd-stats' },
+    tem('extrusao') ? stat('layers', 'kg extrudados hoje', kg(soma(hj, 'extrusao', 'kg')), bobs('extrusao')) : null,
+    tem('corte') ? stat('scissors', 'kg cortados hoje', kg(soma(hj, 'corte', 'kg')), bobs('corte')) : null,
+    stat('alert', 'kg de apara hoje', kg(apHoje), kgHoje ? num(apHoje / kgHoje * 100, 1) + '% do produzido' : ''));
+  // ultimos 7 dias: uma coluna por dia, uma barra por tipo (cores das etapas)
+  const dias = []; for (let i = 6; i >= 0; i--) { const d = new Date(hj + 'T12:00'); d.setDate(d.getDate() - i); dias.push(isoLocal(d)); }
+  const max = Math.max(1, ...dias.flatMap(d => pr.tipos.map(t => soma(d, t, 'kg'))));
+  const semana = d => new Date(d + 'T12:00').toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+  const grafico = h('div', { class: 'pd-graf' },
+    h('div', { class: 'pd-gh' }, h('b', { text: 'Últimos 7 dias' }), h('span', { class: 'sp' }),
+      ...pr.tipos.map(t => h('span', { class: 'pd-leg' }, h('i', { class: 'pd-' + t }), TFOLHA[t].nome))),
+    h('div', { class: 'pd-cols' }, dias.map(d => h('a', { class: 'pd-col' + (d === hj ? ' hj' : ''), href: '#/producao?tipo=' + pr.tipos[0], title: dt(d) + ' · ' + pr.tipos.map(t => TFOLHA[t].nome + ': ' + kgTxt(soma(d, t, 'kg'))).join(' · ') },
+      h('div', { class: 'pd-bars' }, pr.tipos.map(t => { const v = soma(d, t, 'kg'); return h('i', { class: 'pd-' + t, style: { height: (v ? Math.max(3, v / max * 100) : 0) + '%' } }); })),
+      h('span', { class: 'pd-dia', text: d === hj ? 'hoje' : semana(d) }), h('span', { class: 'pd-kg num', text: soma(d, null, 'kg') ? kg(soma(d, null, 'kg')) : '—' })))));
+  const ontem = dias[5], quando = d => d === hj ? 'hoje' : d === ontem ? 'ontem' : dt(d);
+  const folhas = h('div', { class: 'pd-folhas' }, h('div', { class: 'pd-gh' }, h('b', { text: 'Folhas recentes' })),
+    pr.folhas.length ? pr.folhas.map(f => h('a', { href: '#/producao/' + f.id, class: 'pd-f' },
+      h('span', { class: 'pd-fi' }, ic(TFOLHA[f.tipo].ic, 16)),
+      h('div', { class: 'grow' }, h('div', { class: 'main', text: (f.maquina || TFOLHA[f.tipo].nome) + (f.operador ? ' · ' + f.operador : '') }), h('div', { class: 'sub', text: [quando(f.data), horario(f)].filter(Boolean).join(' · ') })),
+      h('div', { class: 'pd-fk' }, h('b', { class: 'num', text: kgTxt(f.total_kg) }), h('span', { class: 'sub', text: num(f.bobinas_n) + (f.bobinas_n === 1 ? ' bobina' : ' bobinas') }))))
+      : h('div', { class: 'sub', style: { padding: '10px 0' }, text: 'Nenhuma folha lançada ainda.' }));
+  return h('div', { class: 'card pdash' }, h('h3', {}, h('span', { class: 'ico' }, ic('layers', 17)), 'Produção das máquinas', h('span', { class: 'sp' }),
+    h('a', { class: 'pd-ver', href: '#/producao' }, 'Ver produção', ic('right', 15))),
+    stats, h('div', { class: 'pd-baixo' }, grafico, folhas));
+}
 async function viewPainel() {
-  const [r, ab, ult, atv] = await Promise.all([api('GET', '/api/resumo'), api('GET', '/api/ordens?limite=500&status=' + encodeURIComponent('Aberta,Em extrusão,Em corte e solda,Pronta')), api('GET', '/api/ordens?limite=8'), api('GET', '/api/atividade?limite=4')]);
+  const [r, ab, ult, atv, pr] = await Promise.all([api('GET', '/api/resumo'), api('GET', '/api/ordens?limite=500&status=' + encodeURIComponent('Aberta,Em extrusão,Em corte e solda,Pronta')), api('GET', '/api/ordens?limite=8'), api('GET', '/api/atividade?limite=4'), tiposFolha().length ? api('GET', '/api/producao/painel?hoje=' + isoLocal(new Date())).catch(() => null) : null]);
   const por = Object.fromEntries(r.porStatus.map(x => [x.status, x]));
   const hora = new Date().getHours(), saud = hora < 12 ? 'Bom dia' : hora < 18 ? 'Boa tarde' : 'Boa noite';
   const pipe = h('div', { class: 'pipe', style: { marginBottom: '18px' } }, ETAPAS.map(e => h('a', { class: 'stage st-' + slug(e.s), href: '#/ordens?status=' + encodeURIComponent(e.s) },
@@ -284,7 +318,7 @@ async function viewPainel() {
       h('div', { class: 'sub', text: `OP ${o.numero} · ${produtoTxt(o)}` })), h('div', { style: { textAlign: 'right' } }, pill(o.status), h('div', { class: 'sub', text: rot })));
   shell('painel', [
     pageHead(`${saud}, ${ME.usuario.toLowerCase()}`, new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }),
-      podeEditar() ? h('a', { class: 'btn pri', href: '#/ordem/novo' }, ic('plus', 18), 'Nova OP') : null), pipe,
+      podeEditar() ? h('a', { class: 'btn pri', href: '#/ordem/novo' }, ic('plus', 18), 'Nova OP') : null), pipe, blocoProducao(pr),
     h('div', { class: 'grid cols2' },
       h('div', {}, h('div', { class: 'card' }, h('h3', {}, h('span', { class: 'ico' }, ic('weight', 17)), 'Produção do mês'),
         h('div', { class: 'cols4s' },
@@ -529,7 +563,7 @@ async function viewOrdem(id, qs) {
   if (nova && qs) { const c = new URLSearchParams(qs).get('cliente'); if (c) { try { const r = await api('GET', '/api/clientes/' + c); o.cliente_cod = r.cliente.cod; o.cliente_nome = r.cliente.nome; } catch { /* segue sem vincular */ } } }
   const irmas = !nova && o.grupo_n > 1 ? (await api('GET', '/api/ordens?grupo=' + o.grupo + '&limite=100')).linhas.reverse() : [];
   const prod = ehProd(), leitura = ME.papel === 'vendedor', bloq = leitura || (o.status === 'Cancelada' && ME.papel !== 'admin'), dEsc = prod || bloq;
-  const dExt = bloq || (prod && o.status !== 'Em extrusão'), dCor = bloq || (prod && o.status !== 'Em corte e solda'), dEnt = bloq || (prod && !['Pronta', 'Entregue'].includes(o.status));   // producao preenche so a etapa em que a OP esta
+  const dEnt = bloq || (prod && !['Pronta', 'Entregue'].includes(o.status));   // producao preenche so a etapa em que a OP esta
   const E = { ...o };
   let inpKg = null;
   const campo = (rot, k, op = {}) => {
@@ -548,7 +582,7 @@ async function viewOrdem(id, qs) {
   }
   async function salvar(extra = {}) {
     try {
-      const corpo = { ...E, ...extra }; for (const k of ['historico', 'id', 'numero', 'criado_em', 'criado_por', 'atualizado_em', 'atualizado_por']) delete corpo[k];
+      const corpo = { ...E, ...extra }; for (const k of ['historico', 'id', 'numero', 'criado_em', 'criado_por', 'atualizado_em', 'atualizado_por', 'ext_bobinas', 'ext_kg', 'ext_extrusor', 'corte_pacotes', 'corte_kg', 'corte_aparas_kg']) delete corpo[k];
       const r = nova ? await api('POST', '/api/ordens', corpo) : await api('PUT', '/api/ordens/' + id, corpo);
       if (!nova && prod && !ME.etapas.includes(r.status)) { toast(`OP ${r.numero} enviada para ${r.status}`); location.hash = '#/ordens'; return; }   // saiu das etapas do usuario: some da lista dele
       toast('OP ' + r.numero + ' salva'); if (nova) location.hash = '#/ordem/' + r.id; else viewOrdem(id);
@@ -594,8 +628,6 @@ async function viewOrdem(id, qs) {
         h('div', { class: 'row' }, campo('Largura', 'largura', { dec: 1, suf: 'cm' }), campo('Comprimento', 'comprimento', { dec: 1, suf: 'cm' }), campo('Espessura', 'espessura', { dec: 1 }), campo('Gramatura', 'gramatura', { dec: 1 }), campoCor(E, dEsc),
           campo('Qnt de pacote', 'qtd_pacote', { int: 1, suf: 'pct' }), campo('Qnt de Kg', 'qtd_kg', { dec: 1, suf: 'kg' })),
         h('label', { class: 'field', style: { marginTop: '14px' } }, h('span', { class: 'l', text: 'Obs.' }), h('textarea', { class: 'ta', disabled: dEsc, oninput: e => (E.obs = e.target.value) }, E.obs || ''))),
-      h('div', { class: 'card etapa-card' }, h('h3', {}, h('span', { class: 'ico' }, ic('layers', 17)), 'Extrusão'), h('div', { class: 'row' }, campo('Qnt de bobina', 'ext_bobinas', { int: 1, dis: dExt }), campo('Kg total', 'ext_kg', { dec: 1, suf: 'kg', dis: dExt }), campo('Extrusor', 'ext_extrusor', { dis: dExt }))),
-      h('div', { class: 'card etapa-card' }, h('h3', {}, h('span', { class: 'ico' }, ic('scissors', 17)), 'Corte e solda'), h('div', { class: 'row' }, campo('Pacotes', 'corte_pacotes', { int: 1, suf: 'pct', dis: dCor }), campo('Kg total', 'corte_kg', { dec: 1, suf: 'kg', dis: dCor }), campo('Aparas', 'corte_aparas_kg', { dec: 1, suf: 'kg', dis: dCor }))),
       h('div', { class: 'card etapa-card' }, h('h3', {}, h('span', { class: 'ico' }, ic('truck', 17)), 'Entrega'), h('div', { class: 'row' }, campo('Pacotes entregues', 'entregue_pacotes', { int: 1, suf: 'pct', dis: dEnt }), campo('Kg entregues', 'entregue_kg', { dec: 1, suf: 'kg', dis: dEnt })), entrNota)), aside), savebar]);
   atualiza();
 }
@@ -718,7 +750,7 @@ function imprimir(tipo, titulo) {          // define o tamanho da folha e abre a
   const sh = [...document.styleSheets].find(s => s.href && s.href.endsWith('/style.css'));
   const rodape = (CFG.empresa + ' · ' + (titulo || 'Relatório')).replace(/["\\]/g, '');
   const margens = '@bottom-left { content: "' + rodape + '"; font: 8px Arial, sans-serif; color: #7a8899 } @bottom-right { content: "Página " counter(page) " de " counter(pages); font: 8px Arial, sans-serif; color: #7a8899 }';
-  const cssBase = tipo === 'ficha' ? '@page { size: 210mm 148mm; margin: 0; }' : tipo === 'fichas2' ? '@page { size: 210mm 297mm; margin: 0; }' : tipo === 'rel-h' ? '@page { size: A4 landscape; margin: 11mm 11mm 14mm; ' + margens + ' }' : '@page { size: A4 portrait; margin: 12mm 12mm 15mm; ' + margens + ' }';
+  const cssBase = tipo === 'folha' ? '@page { size: A4 landscape; margin: 8mm; }' : tipo === 'ficha' ? '@page { size: 210mm 148mm; margin: 0; }' : tipo === 'fichas2' ? '@page { size: 210mm 297mm; margin: 0; }' : tipo === 'rel-h' ? '@page { size: A4 landscape; margin: 11mm 11mm 14mm; ' + margens + ' }' : '@page { size: A4 portrait; margin: 12mm 12mm 15mm; ' + margens + ' }';
   if (sh) {
     if (regraPagina != null) { try { sh.deleteRule(regraPagina); } catch { /* ja removida */ } }
     try { regraPagina = sh.insertRule(cssBase, sh.cssRules.length); }
@@ -749,9 +781,7 @@ function fichaEl(o) {
     h('div', { class: 'box fmt' }, op('Capa', o.formato === 'Capa', 'capa'), op('Sacola', o.formato === 'Sacola', 'sac'), op('Bobina', o.formato === 'Bobina', 'bob')),
     h('div', { class: 'fields' }, fl('Largura:', o.largura), fl('Comprimento:', o.comprimento), fl('Espessura:', o.espessura), fl('Gramatura:', o.gramatura)),
     h('div', { class: 'fields b' }, fl('Cor:', o.cor), fl('Qnt de pacote:', o.qtd_pacote), fl('Qnt de Kg:', o.qtd_kg)),
-    h('div', { class: 'box obs' }, 'Obs.: ', h('span', { text: o.obs || '' })),
-    h('div', { class: 'secb' }, h('div', { class: 'sec first', text: 'EXTRUSÃO' }), h('div', { class: 'fields w' }, fl('Qnt de bobina:', o.ext_bobinas), fl('Kg Total:', o.ext_kg), fl('Extrusor:', o.ext_extrusor))),
-    h('div', { class: 'secb' }, h('div', { class: 'sec', text: 'CORTE E SOLDA' }), h('div', { class: 'fields w' }, fl('Pacotes:', o.corte_pacotes), fl('Kg Total:', o.corte_kg), fl('Aparas(Kg):', o.corte_aparas_kg)))));
+    h('div', { class: 'box obs' }, 'Obs.: ', h('span', { text: o.obs || '' }))));
   return ficha;
 }
 /* lote */
@@ -1042,6 +1072,170 @@ async function viewLote(qs) {
     h('div', { class: 'savebar' }, h('div', { class: 'loteres' }, resumoEl2), ...botoes())]);
 }
 
+// ---------- producao do dia: folhas de extrusao e de corte e solda (no lugar do caderno e da folha de papel) ----------
+const TFOLHA = { extrusao: { nome: 'Extrusão', ic: 'layers', etapa: 'Em extrusão' }, corte: { nome: 'Corte e solda', ic: 'scissors', etapa: 'Em corte e solda' } };
+const tiposFolha = () => Object.keys(TFOLHA).filter(t => !ehProd() || ME.etapas.includes(TFOLHA[t].etapa));
+const kgTxt = v => kg(v || 0) + ' kg';
+const horario = f => (f.hora_ini && f.hora_fim ? f.hora_ini + ' às ' + f.hora_fim : f.hora_ini ? 'início ' + f.hora_ini : f.hora_fim ? 'fim ' + f.hora_fim : '');
+const bobTxt = l => l.length + (l.length === 1 ? ' bobina · ' : ' bobinas · ') + kgTxt(l.reduce((a, b) => a + b, 0));
+function medLinha(it) {
+  const b = (it.bobinas || []).filter(v => v > 0), cor = it.cor ? CORES[String(it.cor).toLowerCase()] : null;
+  return h('div', { class: 'fmed' },
+    h('span', { class: 'fm-med', text: it.medida || 'Sem medida' }),
+    h('span', { class: 'fm-esp', text: it.espessura != null ? 'esp. ' + n1(it.espessura) : '' }),
+    h('span', { class: 'fm-cor' }, it.cor ? h('i', { class: 'sw', style: { background: cor || 'transparent', borderColor: cor && cor.toLowerCase() !== '#ffffff' ? 'transparent' : 'var(--bd2)' } }) : null, it.cor || ''),
+    h('span', { class: 'fm-op' }, it.op ? h('span', { class: 'tag', text: 'OP ' + it.op }) : null),
+    h('span', { class: 'fm-bob', text: b.length + (b.length === 1 ? ' bobina' : ' bobinas') }),
+    h('span', { class: 'fm-kg', text: kgTxt(b.reduce((s, v) => s + v, 0)) }));
+}
+// impressao no formato da folha de papel (A4 deitado). Sem F: folha em branco para preencher a mao
+// imprime a folha em A4 deitado
+function imprimeFolha(tipo, F, itens) {
+  document.getElementById('print-area').replaceChildren(montaFolha(tipo, F, itens));
+  imprimir('folha', TFOLHA[tipo].nome);
+}
+function montaFolha(tipo, F, itens) {
+  const lin = (itens || []).filter(it => it.medida || it.cor || it.bobinas.length);
+  const nb = Math.min(10, Math.max(5, ...lin.map(it => it.bobinas.length)));   // colunas de bobina: 5 como no papel, ate 10
+  const rows = [];
+  for (const it of lin) for (let k = 0; k < Math.max(1, it.bobinas.length); k += nb) rows.push({ it, bob: it.bobinas.slice(k, k + nb), cont: k > 0 });
+  while (rows.length < 14) rows.push(null);   // linhas em branco, como no papel
+  const v = x => (x == null || x === '' ? '' : String(x));
+  const cab = (rot, val, cls) => h('div', { class: 'pfc' + (cls ? ' ' + cls : '') }, h('b', { text: rot }), h('span', { text: v(val) }));
+  const todas = lin.flatMap(it => it.bobinas), soma = todas.reduce((a, b) => a + b, 0);
+  const el = h('div', { class: 'pfolha' },
+    h('div', { class: 'pft' }, h('img', { src: '/logo.png', alt: CFG.empresa }), h('b', { text: TFOLHA[tipo].nome.toUpperCase() }), h('span', {}, F && F.id ? 'Folha nº ' + F.id : '', F && F.id ? h('br') : null, 'Impressa em ' + new Date().toLocaleDateString('pt-BR'))),
+    h('div', { class: 'pfcab' }, cab('DATA', F ? dt(F.data) : '', 'w1'), cab('MÁQUINA', F && F.maquina, 'w2'), cab('OPERADOR', F && F.operador, 'w3'), cab('HORA INÍCIO', F && F.hora_ini, 'w1'), cab('HORA FIM', F && F.hora_fim, 'w1')),
+    h('table', {},
+      h('colgroup', {}, h('col', { class: 'cmed' }), h('col', { class: 'cesp' }), h('col', { class: 'ccor' }), h('col', { class: 'cop' }), Array.from({ length: nb }, () => h('col', {})), h('col', { class: 'ctot' })),
+      h('thead', {}, h('tr', {}, h('th', { rowSpan: 2, class: 'pl', text: 'MEDIDA' }), h('th', { rowSpan: 2, text: 'ESPESSURA' }), h('th', { rowSpan: 2, class: 'pl', text: 'COR' }), h('th', { rowSpan: 2, text: 'OP' }),
+        h('th', { colSpan: nb, text: 'PESO DAS BOBINAS (kg)' }), h('th', { rowSpan: 2, class: 'ptot', text: 'TOTAL (kg)' })),
+        h('tr', {}, Array.from({ length: nb }, (_, i) => h('th', { class: 'pn', text: String(i + 1) })))),
+      h('tbody', {}, rows.map(r => h('tr', {},
+        h('td', { class: 'pl', text: r ? (r.cont ? '↳ continuação' : v(r.it.medida)) : '' }), h('td', { text: r && !r.cont && r.it.espessura != null ? n1(r.it.espessura) : '' }),
+        h('td', { class: 'pl', text: r && !r.cont ? v(r.it.cor) : '' }), h('td', { text: r && !r.cont && r.it.op ? String(r.it.op) : '' }),
+        Array.from({ length: nb }, (_, i) => h('td', { text: r && r.bob[i] != null ? n1(r.bob[i]) : '' })),
+        h('td', { class: 'ptot', text: r && r.bob.length ? n1(r.bob.reduce((a, b) => a + b, 0)) : '' })))),
+      h('tfoot', {}, h('tr', {}, h('td', { colSpan: 4, class: 'pl', text: 'TOTAL' }), h('td', { colSpan: nb, class: 'pl' }, h('span', { class: 'pfq', text: 'Qtd. de bobinas:' }), h('b', { text: F ? num(todas.length) : '' })), h('td', { class: 'ptot', text: F ? n1(Math.round(soma * 10) / 10) : '' })))),
+    h('div', { class: 'pfpe' }, cab('PESO DA APARA (kg)', F && F.apara_kg != null && F.apara_kg !== '' ? n1(pn(F.apara_kg)) : '', 'w2'), cab('OBSERVAÇÃO', F && F.obs, 'w4'), cab('VISTO', '', 'w2')));
+  return el;
+}
+async function viewProducao(qs) {
+  const tipos = tiposFolha(), pq = new URLSearchParams(qs || '');
+  if (!tipos.length) { location.hash = '#/ordens'; return; }
+  let tipo = tipos.includes(pq.get('tipo')) ? pq.get('tipo') : (tipos.includes(lsGet('folha_tipo')) ? lsGet('folha_tipo') : tipos[0]);
+  const f = { de: isoLocal(new Date(Date.now() - 6 * 864e5)), ate: isoLocal(new Date()), maquina: '', operador: '' };
+  const corpoEl = h('div', {}), kpis = h('div', { class: 'kp4' });
+  const maqSel = h('select', { class: 'sel', onchange: e => { f.maquina = e.target.value; carrega(); } }), opSel = h('select', { class: 'sel', onchange: e => { f.operador = e.target.value; carrega(); } });
+  const nova = h('a', { class: 'btn pri', href: '#/producao/nova?tipo=' + tipo }, ic('plus', 17), 'Nova folha');
+  const seg = h('div', { class: 'seg' }, tipos.map(t => h('button', { class: t === tipo ? 'on' : '', onclick: e => { tipo = t; lsSet('folha_tipo', t); seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === e.currentTarget)); nova.href = '#/producao/nova?tipo=' + t; f.maquina = f.operador = ''; sugestoes(); carrega(); } }, ic(TFOLHA[t].ic, 16), TFOLHA[t].nome)));
+  const data = (k, rot) => h('label', { class: 'field' }, h('span', { class: 'l', text: rot }), h('div', { class: 'inp' }, h('input', { type: 'date', value: f[k], onchange: e => { f[k] = e.target.value; carrega(); } })));
+  const sel = (rot, el) => h('label', { class: 'field' }, h('span', { class: 'l', text: rot }), el);
+  async function sugestoes() {
+    const s = await api('GET', '/api/producao/sugestoes?tipo=' + tipo);
+    maqSel.replaceChildren(h('option', { value: '', text: 'Todas' }), ...s.maquinas.map(v => h('option', { value: v, text: v })));
+    opSel.replaceChildren(h('option', { value: '', text: 'Todos' }), ...s.operadores.map(v => h('option', { value: v, text: v })));
+  }
+  async function carrega() {
+    const r = await api('GET', '/api/producao?' + new URLSearchParams({ tipo, ...f }));
+    nova.hidden = !r.podeLancar;
+    const t = r.totais, perda = t.kg ? Math.round((t.apara / t.kg) * 1000) / 10 : 0;
+    const k = (rot, val, sub, i) => h('div', { class: 'kpi2' }, h('div', { class: 'ico' }, ic(i, 20)), h('div', {}, h('span', { text: rot }), h('b', { class: 'num', text: val }), sub ? h('small', { text: sub }) : null));
+    kpis.replaceChildren(k(tipo === 'corte' ? 'Kg cortado' : 'Kg extrudado', kgTxt(t.kg), num(t.bobinas) + (t.bobinas === 1 ? ' bobina' : ' bobinas'), 'weight'),
+      k('Apara', kgTxt(t.apara), t.kg ? num(perda, 1) + '% do total' : '', 'alert'), k('Folhas lançadas', num(t.folhas), '', 'clipboard'));
+    if (!r.linhas.length) { corpoEl.replaceChildren(h('div', { class: 'tw' }, vazio('Nenhuma folha no período', r.podeLancar ? 'Toque em "Nova folha" para lançar a produção do dia.' : 'Ajuste o período ou os filtros.'))); return; }
+    const dias = new Map(); for (const x of r.linhas) { if (!dias.has(x.data)) dias.set(x.data, []); dias.get(x.data).push(x); }
+    const semana = d => new Date(d + 'T12:00').toLocaleDateString('pt-BR', { weekday: 'long' });
+    corpoEl.replaceChildren(...[...dias].map(([d, fs]) => h('section', { class: 'fdia' },
+      h('div', { class: 'fdiah' }, h('b', { text: dt(d) }), h('span', { text: semana(d) }), h('span', { class: 'sp' }), h('span', { class: 'num', text: kgTxt(fs.reduce((a, x) => a + (x.total_kg || 0), 0)) })),
+      h('div', { class: 'tw' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', { text: 'Máquina' }), h('th', { text: 'Operador' }), h('th', { text: 'Medidas' }), h('th', { class: 'n', text: 'Bobinas' }), h('th', { class: 'n', text: 'Total' }), h('th', { class: 'n', text: 'Apara' }))),
+        h('tbody', {}, fs.map(x => h('tr', { class: 'click', onclick: () => (location.hash = '#/producao/' + x.id) },
+          h('td', {}, h('span', { class: 'main', text: x.maquina || '—' }), h('span', { class: 'sub2', text: horario(x) })),
+          h('td', { text: x.operador || '—' }),
+          h('td', {}, h('div', { class: 'fmeds' }, x.itens.map(medLinha))),
+          h('td', { class: 'n', text: num(x.bobinas_n) }), h('td', { class: 'n' }, h('b', { text: kgTxt(x.total_kg) })), h('td', { class: 'n', text: x.apara_kg != null ? kgTxt(x.apara_kg) : '—' })))))))));
+  }
+  shell('producao', [pageHead('Produção do dia', 'O que cada máquina fez, lançado pelo operador. Não depende da OP.', [h('button', { class: 'btn', title: 'Imprime a folha vazia, para preencher à mão', onclick: () => imprimeFolha(tipo, null, []) }, ic('print', 17), 'Folha em branco'), nova]),
+    h('div', { class: 'ftop' }, seg),
+    h('div', { class: 'card ffiltro' }, h('div', { class: 'row' }, data('de', 'De'), data('ate', 'Até'), sel('Máquina', maqSel), sel('Operador', opSel))),
+    kpis, corpoEl]);
+  await Promise.all([sugestoes(), carrega()]);
+}
+
+async function viewFolha(id, qs) {
+  const nova = id === 'nova', pq = new URLSearchParams(qs || '');
+  const F = nova ? { tipo: pq.get('tipo'), data: isoLocal(new Date()), maquina: '', operador: cap(ME.usuario.toLowerCase()), hora_ini: '', hora_fim: '', apara_kg: null, obs: '', itens: [], podeMexer: true } : await api('GET', '/api/producao/' + id);
+  if (!TFOLHA[F.tipo] || !tiposFolha().includes(F.tipo)) { location.hash = '#/producao'; return; }
+  const ro = !F.podeMexer || ME.papel === 'vendedor', tf = TFOLHA[F.tipo], voltar = '#/producao?tipo=' + F.tipo;
+  const itens = F.itens.map(it => ({ ...it, bobinas: [...it.bobinas] }));
+  if (!itens.length) itens.push({ medida: '', espessura: null, cor: '', op: null, bobinas: [] });
+  const sug = await api('GET', '/api/producao/sugestoes?tipo=' + F.tipo).catch(() => ({ maquinas: [], operadores: [] }));
+  const lista = (idL, vals) => h('datalist', { id: idL }, vals.map(v => h('option', { value: v })));
+  const campoTxt = (rot, k, op = {}) => h('label', { class: 'field' }, h('span', { class: 'l', text: rot }), h('div', { class: 'inp' + (ro ? ' dis' : '') },
+    h('input', { type: op.type || 'text', value: F[k] || '', disabled: ro, placeholder: op.ph || '', maxLength: op.max || 60, autocomplete: 'off', ...(op.list ? { list: op.list } : {}), oninput: e => { F[k] = e.target.value; } }),
+    op.agora && !ro ? h('button', { type: 'button', class: 'fagora', onclick: e => { const d = new Date(); F[k] = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); e.currentTarget.previousSibling.value = F[k]; } }, 'Agora') : null));
+  const tot = h('div', { class: 'ftot' }), linhasEl = h('div', {});
+  function pintaTot() {
+    const todas = itens.flatMap(it => it._pend > 0 ? [...it.bobinas, it._pend] : it.bobinas), soma = todas.reduce((a, b) => a + b, 0);
+    tot.replaceChildren(h('div', {}, h('span', { text: 'Total' }), h('b', { class: 'num', text: kgTxt(soma) })), h('div', {}, h('span', { text: 'Bobinas' }), h('b', { class: 'num', text: num(todas.length) })),
+      h('div', {}, h('span', { text: 'Apara' }), h('b', { class: 'num', text: F.apara_kg != null && F.apara_kg !== '' ? kgTxt(pn(F.apara_kg)) : '—' })));
+  }
+  function linha(it, i) {
+    const chips = h('div', { class: 'fbob' }), sub = h('span', { class: 'fsub num' });
+    const peso = h('input', { type: 'text', inputMode: 'decimal', placeholder: 'Peso da bobina', disabled: ro, oninput: () => { const v = pn(peso.value); it._pend = v > 0 ? Math.round(v * 1000) / 1000 : 0; mostra(); }, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); add(); } } });
+    function add() { const v = pn(peso.value); if (!(v > 0)) { peso.focus(); return; } it.bobinas.push(Math.round(v * 1000) / 1000); peso.value = ''; it._pend = 0; pinta(); peso.focus(); }
+    function pinta() {
+      chips.replaceChildren(...it.bobinas.map((b, k) => h('span', { class: 'fchip' }, h('small', { text: String(k + 1) }), h('b', { class: 'num', text: kg(b) }),
+        ro ? null : h('button', { type: 'button', title: 'Tirar esta bobina', 'aria-label': 'Tirar a bobina ' + (k + 1), text: '×', onclick: () => { it.bobinas.splice(k, 1); pinta(); } }))));
+      mostra();
+    }
+    function mostra() {
+      const l = it._pend > 0 ? [...it.bobinas, it._pend] : it.bobinas;
+      sub.textContent = l.length ? bobTxt(l) : 'Nenhuma bobina ainda';
+      pintaTot();
+    }
+    const fld = (rot, k, op = {}) => h('label', { class: 'field' }, h('span', { class: 'l', text: rot }), h('div', { class: 'inp' + (ro ? ' dis' : '') },
+      h('input', { type: 'text', inputMode: op.mode || null, value: it[k] == null ? '' : String(it[k]).replace('.', ','), placeholder: op.ph || '', disabled: ro, maxLength: 30, oninput: e => { it[k] = e.target.value; } })));
+    pinta();
+    return h('div', { class: 'card fitem' },
+      h('div', { class: 'fitemh' }, h('b', { text: 'Medida ' + (i + 1) }), sub, h('span', { class: 'sp' }),
+        ro || itens.length < 2 ? null : h('button', { type: 'button', class: 'btn sm ghost', onclick: async () => { if (!it.bobinas.length || await confirmar('Tirar esta medida?', 'As ' + it.bobinas.length + ' bobinas lançadas nela saem da folha.', 'Tirar')) { itens.splice(i, 1); pintaLinhas(); } } }, 'Tirar')),
+      h('div', { class: 'row frow' }, fld('Medida', 'medida'), fld('Espessura', 'espessura', { mode: 'decimal' }), campoCor(it, ro), fld('OP (se tiver)', 'op', { mode: 'numeric', ph: 'nº da OP' })),
+      h('div', { class: 'fbobw' }, h('span', { class: 'l', text: 'Peso das bobinas (kg)' }), chips,
+        ro ? null : h('div', { class: 'fadd' }, h('div', { class: 'inp' }, peso, h('span', { class: 'suf', text: 'kg' })), h('button', { type: 'button', class: 'btn', onclick: add }, ic('plus', 16), 'Bobina'))));
+  }
+  function pintaLinhas() { linhasEl.replaceChildren(...itens.map(linha)); pintaTot(); }
+  let salvando = false;
+  async function salvar() {
+    if (salvando) return; salvando = true;
+    const corpo = { tipo: F.tipo, data: F.data, maquina: F.maquina, operador: F.operador, hora_ini: F.hora_ini, hora_fim: F.hora_fim, apara_kg: F.apara_kg === '' || F.apara_kg == null ? null : pn(F.apara_kg), obs: F.obs,
+      itens: itens.map(it => ({ medida: it.medida, espessura: it.espessura === '' || it.espessura == null ? null : pn(it.espessura), cor: it.cor, op: it.op === '' || it.op == null ? null : Number(String(it.op).replace(/\D/g, '')) || null, bobinas: it._pend > 0 ? [...it.bobinas, it._pend] : it.bobinas })) };
+    try { await api(nova ? 'POST' : 'PUT', nova ? '/api/producao' : '/api/producao/' + id, corpo); toast('Folha salva'); location.hash = voltar; }
+    catch (e) { toast(e.message, 'erro'); }
+    salvando = false;
+  }
+  const excluir = async () => { if (await confirmar('Excluir esta folha?', 'A folha e todas as bobinas lançadas nela serão apagadas.', 'Excluir')) { try { await api('DELETE', '/api/producao/' + id); toast('Folha excluída'); location.hash = voltar; } catch (e) { toast(e.message, 'erro'); } } };
+  const botImp = () => h('button', { class: 'btn', onclick: () => imprimeFolha(F.tipo, F, itens.map(it => it._pend > 0 ? { ...it, bobinas: [...it.bobinas, it._pend] } : it)) }, ic('print', 17), 'Imprimir');
+  const botoes = () => ro ? [] : [!nova ? h('button', { class: 'btn ghost', onclick: excluir }, 'Excluir') : null, h('button', { class: 'btn pri', onclick: salvar }, ic('check', 18), 'Salvar folha')];
+  const apara = h('label', { class: 'field' }, h('span', { class: 'l', text: 'Peso da apara (total)' }), h('div', { class: 'inp' + (ro ? ' dis' : '') },
+    h('input', { type: 'text', inputMode: 'decimal', value: F.apara_kg == null ? '' : String(F.apara_kg).replace('.', ','), disabled: ro, oninput: e => { F.apara_kg = e.target.value; pintaTot(); } }), h('span', { class: 'suf', text: 'kg' })));
+  const obs = h('label', { class: 'field' }, h('span', { class: 'l', text: 'Observação' }), h('textarea', { class: 'ta', rows: 2, maxLength: 500, disabled: ro, value: F.obs || '', oninput: e => { F.obs = e.target.value; } }));
+  pintaLinhas();
+  shell('producao', [pageHead((nova ? 'Nova folha · ' : 'Folha · ') + tf.nome, nova ? 'Lance cada medida e o peso de cada bobina conforme for produzindo.' : 'Lançada por ' + (F.criado_por || '—') + (F.atualizado_por ? ' · alterada por ' + F.atualizado_por : ''), [botImp(), ...botoes()], [voltar, 'Produção do dia']),
+    ro && !nova && ME.papel !== 'vendedor' ? h('div', { class: 'note' }, ic('alert', 18), 'Só quem lançou esta folha (ou o escritório) pode alterá-la.') : null,
+    lista('fl-maq', sug.maquinas), lista('fl-ope', sug.operadores),
+    h('div', { class: 'card' }, h('h3', {}, h('span', { class: 'ico' }, ic(tf.ic, 17)), tf.nome),
+      h('div', { class: 'row fcab' }, h('label', { class: 'field' }, h('span', { class: 'l', text: 'Data' }), h('div', { class: 'inp' + (ro ? ' dis' : '') }, h('input', { type: 'date', value: F.data, disabled: ro, onchange: e => { F.data = e.target.value; } }))),
+        campoTxt('Máquina', 'maquina', { list: 'fl-maq', ph: F.tipo === 'corte' ? 'Ex.: Corte 1' : 'Ex.: Extrusora 1', max: 40 }), campoTxt('Operador', 'operador', { list: 'fl-ope' }),
+        campoTxt('Hora início', 'hora_ini', { type: 'time', agora: 1 }), campoTxt('Hora fim', 'hora_fim', { type: 'time', agora: 1 }))),
+    linhasEl,
+    ro ? null : h('button', { type: 'button', class: 'btn fmais', onclick: () => { itens.push({ medida: '', espessura: null, cor: '', op: null, bobinas: [] }); pintaLinhas(); linhasEl.lastChild.querySelector('input').focus(); } }, ic('plus', 17), 'Outra medida'),
+    h('div', { class: 'card' }, h('div', { class: 'row' }, apara, obs), tot),
+    ro ? null : h('div', { class: 'acts ffim' }, ...botoes()),
+    ro ? null : h('div', { class: 'savebar' }, ...botoes())]);
+}
+
 // ---------- usuarios (admin) ----------
 function definirSenha(u, depois) {
   const min = CFG.senhaMinima || 1;
@@ -1096,7 +1290,9 @@ async function rota() {
   if (!ME) return;
   const [path, qs] = (location.hash.slice(1) || '/painel').split('?'); const p = path.split('/').filter(Boolean);
   try {
-    if (ehProd() && p[0] !== 'ordens' && !(p[0] === 'ordem' && /^\d+$/.test(p[1] || ''))) { location.hash = '#/ordens'; return; }
+    if (ehProd() && p[0] !== 'ordens' && p[0] !== 'producao' && !(p[0] === 'ordem' && /^\d+$/.test(p[1] || ''))) { location.hash = '#/ordens'; return; }
+    if (p[0] === 'producao' && p[1]) return await viewFolha(p[1], qs);
+    if (p[0] === 'producao') return await viewProducao(qs);
     if (p[0] === 'ordens') return await viewOrdens(qs);
     if (p[0] === 'ordem' && p[1] === 'lote') return await viewLote(qs);
     if (p[0] === 'ordem' && p[1] === 'novo' && !podeEditar()) { location.hash = '#/ordens'; return; }
