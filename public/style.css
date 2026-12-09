@@ -758,3 +758,8 @@ dialog.cordlg{max-width:440px}
 .pd-fk{text-align:right;white-space:nowrap}.pd-fk b{display:block;font-weight:600}
 @media(max-width:1100px){.pd-baixo{grid-template-columns:1fr}.pd-cols{flex:none;height:200px}}
 @media(max-width:600px){.pd-cols{gap:4px;height:160px}.pd-kg{display:none}}
+/* folha de producao: estado do salvamento automatico (texto discreto ao lado dos botoes) */
+.fsalvo{align-self:center;font-size:13px;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:280px}
+.fsalvo:empty{display:none}
+.fsalvo.err{color:var(--err);white-space:normal}
+.savebar .fsalvo{flex:none;max-width:40%;font-size:12px}

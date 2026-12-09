@@ -1174,12 +1174,13 @@ async function viewFolha(id, qs) {
   const lista = (idL, vals) => h('datalist', { id: idL }, vals.map(v => h('option', { value: v })));
   const campoTxt = (rot, k, op = {}) => h('label', { class: 'field' }, h('span', { class: 'l', text: rot }), h('div', { class: 'inp' + (ro ? ' dis' : '') },
     h('input', { type: op.type || 'text', value: F[k] || '', disabled: ro, placeholder: op.ph || '', maxLength: op.max || 60, autocomplete: 'off', ...(op.list ? { list: op.list } : {}), oninput: e => { F[k] = e.target.value; } }),
-    op.agora && !ro ? h('button', { type: 'button', class: 'fagora', onclick: e => { const d = new Date(); F[k] = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); e.currentTarget.previousSibling.value = F[k]; } }, 'Agora') : null));
+    op.agora && !ro ? h('button', { type: 'button', class: 'fagora', onclick: e => { const d = new Date(); F[k] = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); e.currentTarget.previousSibling.value = F[k]; mudou(); } }, 'Agora') : null));
   const tot = h('div', { class: 'ftot' }), linhasEl = h('div', {});
   function pintaTot() {
     const todas = itens.flatMap(it => it._pend > 0 ? [...it.bobinas, it._pend] : it.bobinas), soma = todas.reduce((a, b) => a + b, 0);
     tot.replaceChildren(h('div', {}, h('span', { text: 'Total' }), h('b', { class: 'num', text: kgTxt(soma) })), h('div', {}, h('span', { text: 'Bobinas' }), h('b', { class: 'num', text: num(todas.length) })),
       h('div', {}, h('span', { text: 'Apara' }), h('b', { class: 'num', text: F.apara_kg != null && F.apara_kg !== '' ? kgTxt(pn(F.apara_kg)) : '—' })));
+    mudou();
   }
   function linha(it, i) {
     const chips = h('div', { class: 'fbob' }), sub = h('span', { class: 'fsub num' });
@@ -1206,23 +1207,49 @@ async function viewFolha(id, qs) {
         ro ? null : h('div', { class: 'fadd' }, h('div', { class: 'inp' }, peso, h('span', { class: 'suf', text: 'kg' })), h('button', { type: 'button', class: 'btn', onclick: add }, ic('plus', 16), 'Bobina'))));
   }
   function pintaLinhas() { linhasEl.replaceChildren(...itens.map(linha)); pintaTot(); }
-  let salvando = false;
-  async function salvar() {
-    if (salvando) return; salvando = true;
-    const corpo = { tipo: F.tipo, data: F.data, maquina: F.maquina, operador: F.operador, hora_ini: F.hora_ini, hora_fim: F.hora_fim, apara_kg: F.apara_kg === '' || F.apara_kg == null ? null : pn(F.apara_kg), obs: F.obs,
-      itens: itens.map(it => ({ medida: it.medida, espessura: it.espessura === '' || it.espessura == null ? null : pn(it.espessura), cor: it.cor, op: it.op === '' || it.op == null ? null : Number(String(it.op).replace(/\D/g, '')) || null, bobinas: it._pend > 0 ? [...it.bobinas, it._pend] : it.bobinas })) };
-    try { await api(nova ? 'POST' : 'PUT', nova ? '/api/producao' : '/api/producao/' + id, corpo); toast('Folha salva'); location.hash = voltar; }
-    catch (e) { toast(e.message, 'erro'); }
-    salvando = false;
+  // salva sozinha: cada alteracao espera 1,2 s sem mexer e grava. A folha nova so e criada quando tiver medida, cor ou bobina.
+  let fid = nova ? null : id, timer = 0, fila = Promise.resolve();
+  const estados = [], excs = [];
+  const estadoEl = () => { const e = h('span', { class: 'fsalvo', role: 'status' }); estados.push(e); return e; };
+  const marca = (t, err) => estados.forEach(e => { e.textContent = t; e.classList.toggle('err', !!err); });
+  const corpoDe = () => ({ tipo: F.tipo, data: F.data, maquina: F.maquina, operador: F.operador, hora_ini: F.hora_ini, hora_fim: F.hora_fim, apara_kg: F.apara_kg === '' || F.apara_kg == null ? null : pn(F.apara_kg), obs: F.obs,
+    itens: itens.map(it => ({ medida: it.medida, espessura: it.espessura === '' || it.espessura == null ? null : pn(it.espessura), cor: it.cor, op: it.op === '' || it.op == null ? null : Number(String(it.op).replace(/\D/g, '')) || null, bobinas: it._pend > 0 ? [...it.bobinas, it._pend] : it.bobinas })) });
+  let ultimo = nova ? null : JSON.stringify(corpoDe());
+  function mudou() { if (ro) return; clearTimeout(timer); timer = setTimeout(salvar, 1200); }
+  function salvar() { clearTimeout(timer); timer = 0; return (fila = fila.then(gravar)); }
+  async function gravar() {
+    const c = corpoDe(), js = JSON.stringify(c);
+    if (js === ultimo) return true;
+    if (!fid && !c.itens.some(it => it.medida || it.cor || it.bobinas.length)) return true;
+    marca('Salvando…');
+    try {
+      const r = await api(fid ? 'PUT' : 'POST', fid ? '/api/producao/' + fid : '/api/producao', c);
+      if (!fid) { fid = r.id; excs.forEach(b => { b.hidden = false; }); if (location.hash.startsWith('#/producao/nova')) history.replaceState(null, '', '#/producao/' + fid); }
+      ultimo = js; const d = new Date(); marca('Salvo às ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
+      return true;
+    } catch (e) { marca('Não salvou: ' + e.message, 1); return false; }
   }
-  const excluir = async () => { if (await confirmar('Excluir esta folha?', 'A folha e todas as bobinas lançadas nela serão apagadas.', 'Excluir')) { try { await api('DELETE', '/api/producao/' + id); toast('Folha excluída'); location.hash = voltar; } catch (e) { toast(e.message, 'erro'); } } };
+  // saindo da tela (ou fechando o app no celular) com alteracao esperando: grava na hora
+  const avisa = e => { if (timer) { salvar(); e.preventDefault(); } };
+  const escondeu = () => { if (document.hidden && timer) salvar(); };
+  if (!ro) {
+    window.addEventListener('beforeunload', avisa); document.addEventListener('visibilitychange', escondeu);
+    window.addEventListener('hashchange', () => { if (timer) salvar(); window.removeEventListener('beforeunload', avisa); document.removeEventListener('visibilitychange', escondeu); }, { once: true });
+  }
+  const concluir = async () => { if (await salvar()) location.hash = voltar; };
+  const excluir = async () => {
+    if (!(await confirmar('Excluir esta folha?', 'A folha e todas as bobinas lançadas nela serão apagadas.', 'Excluir'))) return;
+    clearTimeout(timer); timer = 0; await fila;
+    try { await api('DELETE', '/api/producao/' + fid); toast('Folha excluída'); location.hash = voltar; } catch (e) { toast(e.message, 'erro'); }
+  };
   const botImp = () => h('button', { class: 'btn', onclick: () => imprimeFolha(F.tipo, F, itens.map(it => it._pend > 0 ? { ...it, bobinas: [...it.bobinas, it._pend] } : it)) }, ic('print', 17), 'Imprimir');
-  const botoes = () => ro ? [] : [!nova ? h('button', { class: 'btn ghost', onclick: excluir }, 'Excluir') : null, h('button', { class: 'btn pri', onclick: salvar }, ic('check', 18), 'Salvar folha')];
+  const botExc = () => { const b = h('button', { class: 'btn ghost', onclick: excluir }, 'Excluir'); b.hidden = !fid; excs.push(b); return b; };
+  const botoes = () => ro ? [] : [botExc(), h('button', { class: 'btn pri', onclick: concluir }, ic('check', 18), 'Concluir')];
   const apara = h('label', { class: 'field' }, h('span', { class: 'l', text: 'Peso da apara (total)' }), h('div', { class: 'inp' + (ro ? ' dis' : '') },
     h('input', { type: 'text', inputMode: 'decimal', value: F.apara_kg == null ? '' : String(F.apara_kg).replace('.', ','), disabled: ro, oninput: e => { F.apara_kg = e.target.value; pintaTot(); } }), h('span', { class: 'suf', text: 'kg' })));
   const obs = h('label', { class: 'field' }, h('span', { class: 'l', text: 'Observação' }), h('textarea', { class: 'ta', rows: 2, maxLength: 500, disabled: ro, value: F.obs || '', oninput: e => { F.obs = e.target.value; } }));
   pintaLinhas();
-  shell('producao', [pageHead((nova ? 'Nova folha · ' : 'Folha · ') + tf.nome, nova ? 'Lance cada medida e o peso de cada bobina conforme for produzindo.' : 'Lançada por ' + (F.criado_por || '—') + (F.atualizado_por ? ' · alterada por ' + F.atualizado_por : ''), [botImp(), ...botoes()], [voltar, 'Produção do dia']),
+  shell('producao', [pageHead((nova ? 'Nova folha · ' : 'Folha · ') + tf.nome, nova ? 'Lance cada medida e o peso de cada bobina conforme for produzindo. A folha salva sozinha.' : 'Lançada por ' + (F.criado_por || '—') + (F.atualizado_por ? ' · alterada por ' + F.atualizado_por : ''), [ro ? null : estadoEl(), botImp(), ...botoes()], [voltar, 'Produção do dia']),
     ro && !nova && ME.papel !== 'vendedor' ? h('div', { class: 'note' }, ic('alert', 18), 'Só quem lançou esta folha (ou o escritório) pode alterá-la.') : null,
     lista('fl-maq', sug.maquinas), lista('fl-ope', sug.operadores),
     h('div', { class: 'card' }, h('h3', {}, h('span', { class: 'ico' }, ic(tf.ic, 17)), tf.nome),
@@ -1232,8 +1259,10 @@ async function viewFolha(id, qs) {
     linhasEl,
     ro ? null : h('button', { type: 'button', class: 'btn fmais', onclick: () => { itens.push({ medida: '', espessura: null, cor: '', op: null, bobinas: [] }); pintaLinhas(); linhasEl.lastChild.querySelector('input').focus(); } }, ic('plus', 17), 'Outra medida'),
     h('div', { class: 'card' }, h('div', { class: 'row' }, apara, obs), tot),
-    ro ? null : h('div', { class: 'acts ffim' }, ...botoes()),
-    ro ? null : h('div', { class: 'savebar' }, ...botoes())]);
+    ro ? null : h('div', { class: 'acts ffim' }, estadoEl(), ...botoes()),
+    ro ? null : h('div', { class: 'savebar' }, estadoEl(), ...botoes())]);
+  // qualquer campo digitado ou escolhido agenda o salvamento
+  if (!ro) { const raiz = linhasEl.parentElement; raiz.addEventListener('input', mudou); raiz.addEventListener('change', mudou); }
 }
 
 // ---------- usuarios (admin) ----------
